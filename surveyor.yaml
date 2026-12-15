@@ -1,0 +1,118 @@
+# surveyor organisation review rules for every go-steer repository
+# (https://github.com/go-steer/surveyor/blob/main/docs/surveyor-app.md#rules).
+# surveyor reads this file from the default branch, so a pull request can't
+# change the rules it is reviewed against.
+#
+# These six rules come from bugs in core-agent pull requests: five that no
+# reviewer caught in the December 2026 replay, and a data-loss bug that a
+# review comment found. Each origin links the fix of the bug the rule was
+# written from, or for the data-loss rule, that comment. On replay, each
+# rule caught the bug it was written from, with no false alarms
+# (https://github.com/go-steer/surveyor/blob/main/docs/replay/2026-12-core-agent-deep-and-rules.md).
+# A repository may override or disable the overridable ones in its
+# .github/surveyor.yaml (disable_rules); the data-loss rule it can't.
+rules:
+  - id: every-path-to-the-sink
+    severity: important
+    origin: [https://github.com/go-steer/core-agent/pull/1233]
+    overridable: true
+    rule: >-
+      When a change adds or tightens a check, filter, transform or
+      registration on one path into a sink (what reaches a model prompt, a
+      decision, a store or an outgoing request), find the other paths that
+      reach the same sink: other entry points, transports and callers,
+      other config loaders and constructors, resume and replay paths. Check
+      that each gets the same treatment, and report any that doesn't, naming
+      the path and how input reaches the sink through it.
+    why: >-
+      A fix applied where the bug was reported leaves the equivalent paths
+      open, and those paths are usually outside the diff, so reading only
+      the changed lines never shows them.
+    bad: "Local entry point strips expanded file content from the task; the remote entry point still passes it through whole."
+    good: "Both entry points go through one function that strips it, or the second gets the same check and a test."
+
+  - id: wrappers-keep-properties
+    severity: important
+    origin: [https://github.com/go-steer/core-agent/pull/1460]
+    overridable: true
+    rule: >-
+      A wrapper, decorator or adapter must keep every property that callers
+      or classifiers read from the wrapped value: optional interfaces found
+      by type assertion, names, hints and metadata, and membership in
+      tables keyed by name or type. When a change wraps values, find the
+      code that inspects or classifies them and check that it gets the same
+      answer for the wrapped value as for the original.
+    why: >-
+      Wrapping silently changes the answers to type assertions and lookups
+      elsewhere in the program, so behaviour changes far from the diff.
+    bad: "Wrapper forwards a hint only when the inner value implements the hint interface; values classified by a name table now read as the opposite."
+    good: "Wrapper defers to the same classifier the unwrapped value used, and a test wraps a real value, not only a fake that declares the hint."
+
+  - id: capability-closure
+    severity: important
+    origin: [https://github.com/go-steer/core-agent/pull/1611]
+    overridable: true
+    rule: >-
+      When a change narrows or scopes what a component is given (its tools,
+      permissions, config or inputs), check that everything it still
+      receives works with what it was given. Outputs, instructions or
+      references that point it at a tool, file or capability must not point
+      at one the scoping removed.
+    why: >-
+      Scoping is done in one place and the references are made in another,
+      so a scoped component can be handed data that tells it to use
+      something it cannot call.
+    bad: "A scoped component keeps a shared toolset whose responses say 'call fetch_full to see the rest', but fetch_full isn't in its tool list."
+    good: "Scoping adds fetch_full whenever a toolset that refers to it is kept, or the shared toolset is rebuilt without those references."
+
+  - id: every-exit-path
+    severity: should_fix
+    origin: [https://github.com/go-steer/core-agent/pull/1051]
+    overridable: true
+    rule: >-
+      When a function gains an early return, cut-off, cancellation or error
+      branch, list what its normal path does on the way out (logging or
+      recording the outcome, cleanup, updating state it owns) and check that
+      every exit does the same, or deliberately and visibly doesn't.
+    why: >-
+      New exits are added for one purpose and skip the bookkeeping the
+      normal path does, leaving logs, metrics or state that disagree with
+      what happened.
+    bad: "A retry wrapper logs 'retry succeeded' only after the stream is fully read; every early return when the consumer stops reading skips it."
+    good: "The outcome is logged when the first item arrives, or in a deferred function that runs on every exit."
+
+  - id: retry-only-transient
+    severity: important
+    origin: [https://github.com/go-steer/core-agent/pull/1073]
+    overridable: true
+    rule: >-
+      Retries and backoff apply only to failures that can succeed if tried
+      again. A change that adds or widens a retry must leave out
+      deterministic failures (invalid argument, failed validation, size or
+      count limits, not found, permission denied) when the input will be the
+      same on the next try.
+    why: >-
+      Retrying a deterministic failure only adds delay and load before the
+      same error, and can hide the real cause behind a timeout.
+    bad: "Every error except context cancellation now gets six attempts over eight minutes, including a 400 saying the input is below the minimum size."
+    good: "Retry on 429, 5xx and timeouts; fail at once on 4xx errors other than 429."
+
+  - id: destructive-on-given-paths
+    severity: important
+    floor: important             # deleting work always blocks
+    origin: [https://github.com/go-steer/core-agent/pull/1668#discussion_r4888842638]
+    overridable: false
+    rule: >-
+      An operation that deletes a path, or empties or replaces a directory,
+      where the path comes from a flag, argument, environment variable or
+      config value, must refuse paths that can't be meant: the working
+      directory or any of its parents, the repository root or .git, the
+      home directory and /. Inside a directory given that way, it must
+      remove only files it created itself. Writing or overwriting a single
+      named output file isn't covered.
+    why: >-
+      A user passing the current directory or a parent of the output, by
+      mistake or by script, loses work that no review of the happy path
+      would notice.
+    bad: "os.RemoveAll(*outDir) before regenerating, so --out \"$PWD\" deletes the checkout."
+    good: "Refuse when outDir is the working directory, a parent of it, or contains .git; or delete only the files listed in the previous run's manifest."

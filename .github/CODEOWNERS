@@ -5,6 +5,7 @@
 /.github/CODEOWNERS          @mastersingh24
 /.github/workflows/          @mastersingh24
 /.github/surveyor.yaml       @mastersingh24
+/surveyor.yaml               @mastersingh24
 /.github/dependabot.yml      @mastersingh24
 /workflow-templates/         @mastersingh24
 /shipyard/                   @mastersingh24

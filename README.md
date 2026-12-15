@@ -12,7 +12,8 @@ templates) apply to every go-steer repo that has none of its own, a
 
 | Path | What | Status |
 |---|---|---|
-| `.github/surveyor.yaml` | Org defaults for [surveyor](https://github.com/go-steer/surveyor), the AI code reviewer. Repos override with their own `.github/surveyor.yaml` | Draft |
+| `surveyor.yaml` | Organisation review rules for [surveyor](https://github.com/go-steer/surveyor), the AI code reviewer, applied to every go-steer repo. Repos add rules, and replace or turn off the overridable ones, in their own `.github/surveyor.yaml`. Code-owned | Ready |
+| `.github/surveyor.yaml` | The November draft of org defaults (`defaults:`/`locked:`). surveyor doesn't read these keys | Draft |
 | `.github/workflows/go-baseline.yml` | Shared checks each repo calls: actionlint, zizmor, shellcheck; for Go, govulncheck, deadcode and go-licenses (the last two report-only by default) | Ready |
 | `.github/workflows/shipyard.yml` | Creates new repos with the baseline applied, after the maintainer approves ([`shipyard/`](./shipyard/README.md)) | Needs the shipyard App and environment |
 | `.github/workflows/ruleset-drift.yml` | Nightly: flags repos whose rulesets differ from [`shipyard/rulesets/`](./shipyard/rulesets/) | Ready |
