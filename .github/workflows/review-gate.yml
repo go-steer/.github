@@ -1,0 +1,250 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# review-gate: a pull request that changes code must carry the author's
+# adversarial review in its description: a "## Adversarial review" section
+# (or an "Adversarial review:" paragraph) recording the skeptic pass run
+# before asking for review: risks checked, findings and what was done
+# about each, and for a fix, that its regression test fails without it.
+# surveyor reads the section as claims to check (go-steer/surveyor
+# docs/surveyor-app.md, "The author's adversarial review"). Ported from
+# core-agent's review-gate.
+#
+# Call it from a workflow triggered on pull_request
+# (types: [opened, edited, reopened, synchronize]), so a description
+# edited to drop the section fails again. The calling job must grant
+# `pull-requests: read`; the gate needs nothing else.
+name: review-gate
+
+on:
+  workflow_call:
+    inputs:
+      code-pattern:
+        description: Extended regex over changed paths; a pull request touching none of them is exempt.
+        type: string
+        default: '\.go$'
+      min-chars:
+        description: Fewest non-whitespace characters the section must hold.
+        type: number
+        default: 80
+      exempt-bots:
+        description: >-
+          JSON list of bot logins whose pull requests skip the gate, when the
+          bot opened the pull request and authored every commit in it. An
+          explicit allowlist, so a bot installed later doesn't inherit the
+          exemption; only add automation whose output is machine-generated
+          and verified in-workflow.
+        type: string
+        default: '["github-actions[bot]", "go-steer-bot[bot]"]'
+      require-prefix-verification:
+        description: "For a fix: pull request, require the description to record that the regression test fails without the fix."
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  adversarial-review:
+    name: adversarial review
+    # Outside a pull request there is nothing to gate.
+    if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    timeout-minutes: 5
+    steps:
+      - name: Require the adversarial review section
+        env:
+          # Description and title through env, never interpolated into the
+          # script: pull request text is attacker-controlled on public repos.
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          EXEMPT_BOTS: ${{ inputs.exempt-bots }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          CODE_PATTERN: ${{ inputs.code-pattern }}
+          MIN_CHARS: ${{ inputs.min-chars }}
+          REQUIRE_PREFIX: ${{ inputs.require-prefix-verification }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C.UTF-8
+
+          # An exempt bot's pull request passes, unless someone else has
+          # pushed commits to it: those need the review like any other.
+          # A commit whose email no account claims counts as someone else.
+          if jq -e --arg a "$PR_AUTHOR" 'index($a) != null' <<<"$EXEMPT_BOTS" >/dev/null; then
+            others=$(gh api "repos/$REPO/pulls/$PR_NUMBER/commits" --paginate --jq '.[] | .author.login // "(an unlinked email)"' |
+              jq -Rr --argjson bots "$EXEMPT_BOTS" 'select(. as $l | $bots | index($l) == null)' | sort -u | paste -sd, -)
+            if [[ -z "$others" ]]; then
+              echo "Opened by $PR_AUTHOR, an exempt bot, which authored every commit: the review gate doesn't apply."
+              exit 0
+            fi
+            echo "Opened by $PR_AUTHOR, an exempt bot, but with commits by $others: the review gate applies."
+          fi
+
+          # A renamed file counts under its old name too, so moving code to
+          # a path the pattern misses doesn't exempt the change.
+          files=$(gh api "repos/$REPO/pulls/$PR_NUMBER/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)')
+          rc=0
+          grep -qE "$CODE_PATTERN" <<<"$files" || rc=$?
+          case $rc in
+            0) ;;
+            1)
+              echo "No changed path matches $CODE_PATTERN: the review gate doesn't apply."
+              exit 0
+              ;;
+            *)
+              # Fail closed: a broken pattern must not wave every pull
+              # request through.
+              echo "::error::code-pattern is not a valid extended regex: $CODE_PATTERN"
+              exit 1
+              ;;
+          esac
+
+          # What the author wrote: the description without code fences and
+          # their contents, read as CommonMark does (up to three spaces,
+          # then three or more backticks or tildes; a backtick fence's info
+          # string has no backtick; it closes on a run of the same
+          # character, at least as long, with nothing after it), and
+          # without HTML comments outside code, which are hidden template
+          # text wherever they sit on a line. An unclosed one hides the
+          # rest, as GitHub renders it. A "<!--" inside a code span or
+          # fence is left alone, so quoting it can't swallow the text after
+          # it; a line a comment leaves blank is dropped.
+          body=$(awk '
+            function fence_run(s,   c) {
+              sub(/^ ? ? ?/, "", s)
+              c = substr(s, 1, 1)
+              if (c != "`" && c != "~") return 0
+              match(s, "^" c "+")
+              if (RLENGTH < 3) return 0
+              fchar = c; flen = RLENGTH; frest = substr(s, RLENGTH + 1)
+              return 1
+            }
+            # Where a run of exactly n backticks starts in s, or 0.
+            function run_at(s, n,   off) {
+              off = 0
+              while (match(s, /`+/)) {
+                if (RLENGTH == n) return off + RSTART
+                off += RSTART + RLENGTH - 1
+                s = substr(s, RSTART + RLENGTH)
+              }
+              return 0
+            }
+            # s without its HTML comments, keeping code spans whole; an
+            # unclosed comment sets in_comment.
+            function uncomment(s,   out, n, j, k) {
+              out = ""
+              while (match(s, /`|<!--/)) {
+                out = out substr(s, 1, RSTART - 1)
+                s = substr(s, RSTART)
+                if (substr(s, 1, 1) == "`") {
+                  match(s, /^`+/)
+                  n = RLENGTH
+                  j = run_at(substr(s, n + 1), n)
+                  if (j) { out = out substr(s, 1, n + j - 1 + n); s = substr(s, n + j + n) }
+                  else { out = out substr(s, 1, n); s = substr(s, n + 1) }
+                  continue
+                }
+                stripped = 1
+                k = index(substr(s, 5), "-->")
+                if (!k) { in_comment = 1; return out }
+                s = substr(s, 5 + k + 2)
+              }
+              return out s
+            }
+            fence != "" {
+              if (fence_run($0) && fchar == fence && flen >= fence_len && frest !~ /[^[:space:]]/) fence = ""
+              next
+            }
+            {
+              stripped = 0
+              if (in_comment) {
+                i = index($0, "-->")
+                if (!i) next
+                $0 = substr($0, i + 3)
+                in_comment = 0
+                stripped = 1
+              }
+              $0 = uncomment($0)
+              if (stripped && $0 !~ /[^[:space:]]/) next
+              if (!in_comment && fence_run($0) && (fchar == "~" || !index(frest, "`"))) {
+                fence = fchar; fence_len = flen
+                next
+              }
+              print
+            }
+          ' <<<"${PR_BODY:-}")
+
+          # The "## Adversarial review" section (with any text after the
+          # label on the heading line), up to the next heading of level 1
+          # or 2; or, when that has no text, the "Adversarial review:"
+          # paragraph, up to the next blank line or heading (after a label
+          # on its own line, the paragraph that follows).
+          section=$(awk '
+            function blank(s) { return s !~ /[^[:space:]]/ }
+            {
+              low = tolower($0)
+              if (in_h) {
+                if ($0 ~ /^##?[[:space:]]/) in_h = 0
+                else { h = h "\n" $0; next }
+              }
+              if (in_p) {
+                if ($0 ~ /^#+[[:space:]]/) in_p = 0
+                else if (blank($0)) { if (started) in_p = 0 }
+                else { started = 1; p = p "\n" $0 }
+                if (in_p || !($0 ~ /^#+[[:space:]]/)) next
+              }
+              if (!seen_h && match(low, /^##[[:space:]]+adversarial[[:space:]]+review/)) {
+                rest = substr($0, RLENGTH + 1)
+                if (blank(rest) || rest ~ /^[[:space:]:-]/ || index(rest, "—") == 1) {
+                  seen_h = 1; in_h = 1
+                  sub(/^[[:space:]:-]+/, "", rest)
+                  if (index(rest, "—") == 1) rest = substr(rest, length("—") + 1)
+                  h = rest
+                  next
+                }
+              }
+              if (!seen_p && low ~ /^[*_]*adversarial[[:space:]]+review[*_]*:/) {
+                seen_p = 1; in_p = 1
+                line = $0
+                sub(/^[^:]*:[*_[:space:]]*/, "", line)
+                started = !blank(line)
+                p = line
+              }
+            }
+            END { print (blank(h) ? p : h) }
+          ' <<<"$body")
+
+          non_ws=$(printf '%s' "$section" | tr -d '[:space:]' | wc -m | tr -d '[:space:]')
+          if [[ "$non_ws" -lt "$MIN_CHARS" ]]; then
+            echo "::error::This pull request changes code, but its description has no adversarial review of at least $MIN_CHARS non-whitespace characters. Before asking for review, run a skeptic pass over your own change and record it under a \"## Adversarial review\" heading: the risks you checked, what you found, and what you did about each (fixed, pinned with a test, or why it doesn't apply)."
+            exit 1
+          fi
+
+          title=${PR_TITLE:-}
+          fix_re='^fix(\([^)]+\))?!?:'
+          if [[ "$REQUIRE_PREFIX" == true && "${title,,}" =~ $fix_re ]]; then
+            # What the author wrote, on one line, so a phrase wrapped
+            # across lines still matches.
+            prose=$(tr '\n' ' ' <<<"$body")
+            if ! grep -qiE 'pre-fix|prefix-failure|before[[:space:]]+the[[:space:]]+fix|without[[:space:]]+the[[:space:]]+fix|unfixed|passes[[:space:]]+before[[:space:]]+and[[:space:]]+after,[[:space:]]+by[[:space:]]+design' <<<"$prose"; then
+              echo '::error::This is a fix: pull request, but its description does not record that the regression test fails without the fix. Put the bug back, check the new test fails, and say so in the description (or, where no test can fail before the fix, write "passes before and after, by design" and why).'
+              exit 1
+            fi
+          fi
+
+          echo "Adversarial review present (${non_ws} non-whitespace characters)."
