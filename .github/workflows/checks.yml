@@ -45,6 +45,7 @@ jobs:
         with:
           persist-credentials: false
       - run: shipyard/bin/test-parse-request.sh
+      - run: shipyard/bin/test-go-version-drift.sh
       - name: create-repo dry run
         env:
           ORG: go-steer

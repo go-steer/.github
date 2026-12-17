@@ -18,6 +18,7 @@ templates) apply to every go-steer repo that has none of its own, a
 | `.github/workflows/go-baseline.yml` | Shared checks each repo calls: actionlint, zizmor, shellcheck; for Go, govulncheck, deadcode and go-licenses (the last two report-only by default) | Ready |
 | `.github/workflows/shipyard.yml` | Creates new repos with the baseline applied, after the maintainer approves ([`shipyard/`](./shipyard/README.md)) | Needs the shipyard App and environment |
 | `.github/workflows/ruleset-drift.yml` | Nightly: flags repos whose rulesets differ from [`shipyard/rulesets/`](./shipyard/rulesets/) | Ready |
+| `.github/workflows/go-version-drift.yml` | Nightly: flags repos whose Go is behind the latest patch of its minor (or on an unsupported minor), Dockerfiles that disagree with their go.mod or whose `golang` digest is a different Go than its tag, and workflow Go pins that differ from go.mod; keeps one "Go version drift report" issue | Ready |
 | `.github/workflows/checks.yml` | This repo's own CI: the baseline (no Go), shipyard tests, and review-gate tests | Ready |
 
 Design and decisions: [surveyor `docs/DESIGN.md`](https://github.com/go-steer/surveyor/blob/main/docs/DESIGN.md)
