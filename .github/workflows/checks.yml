@@ -12,8 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# checks: this repo's own CI. Runs the shared baseline on itself (no Go)
-# and the shipyard script tests.
+# checks: this repo's own CI. Runs the shared baseline on itself (no Go),
+# the shipyard script tests, and the review-gate workflow's tests.
 name: checks
 
 on:
@@ -54,3 +54,18 @@ jobs:
           CODE_OWNER: "@example"
           DRY_RUN: "1"
         run: shipyard/bin/create-repo.sh
+
+  review-gate:
+    name: review-gate tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The gate runs under the runner's mawk; gawk too, so a change that
+      # leans on one awk's extensions fails here.
+      - name: Install gawk
+        run: command -v gawk >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq gawk; }
+      - run: review-gate/test.sh
