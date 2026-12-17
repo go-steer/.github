@@ -80,6 +80,27 @@ token, so it can't see bypass lists (reading those needs admin).
 To check locally: `GH_TOKEN=$(gh auth token) shipyard/bin/ruleset-drift.sh`
 (or `REPOS="a b"` for a subset).
 
+## Go version drift report
+
+[`go-version-drift.yml`](../.github/workflows/go-version-drift.yml) runs
+nightly (and on demand) and keeps one "Go version drift report" issue up to
+date, closing it when nothing drifts. It flags go.mod files behind the
+latest patch of their Go minor or on an unsupported minor, Dockerfile Go
+versions behind the latest patch or older than the go.mod they build
+(unless the build sets `GOTOOLCHAIN` to fetch a newer Go), `golang` digests
+whose Go differs from their tag, and workflow Go pins that differ from the
+root go.mod. A repo it can't read is listed too, so a GitHub API error
+doesn't close the issue; a `golang` digest whose Go Docker Hub won't give (a
+rate limit, say) is listed under "Not checked" and doesn't count as drift.
+Where a Dockerfile is ambiguous, it doesn't report.
+Repos with the `maintenance` topic (kept as they are, not upgraded) are
+skipped and named at the end of the report; add the topic with
+`gh repo edit go-steer/<repo> --add-topic maintenance`.
+It uses only the workflow's own token, with Docker Hub read anonymously.
+
+To check locally: `GH_TOKEN=$(gh auth token) shipyard/bin/go-version-drift.sh`
+(or `REPOS="a b"` for a subset).
+
 ## Other organizations
 
 Copy this repo into the other org's `.github`, create that org's own
@@ -88,5 +109,7 @@ the organization from the workflow context.
 
 ## Tests
 
-`shipyard/bin/test-parse-request.sh` covers request parsing; `checks.yml`
-runs it and a dry run of `create-repo.sh` on every PR.
+`shipyard/bin/test-parse-request.sh` covers request parsing and
+`shipyard/bin/test-go-version-drift.sh` the Go version drift report (on
+fixture repos, offline); `checks.yml` runs both and a dry run of
+`create-repo.sh` on every PR.
